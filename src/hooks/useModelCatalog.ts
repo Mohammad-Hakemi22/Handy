@@ -2,13 +2,12 @@ import { useMemo } from "react";
 import type { ModelInfo } from "@/bindings";
 import { useModelStore } from "@/stores/modelStore";
 import {
-  CURATED_ASR,
+  catalogModelFor,
   groupModels,
   picksFor,
   type CatalogModel,
 } from "@/lib/models/catalog";
 import { makeGrading } from "@/lib/models/grading";
-import { repoIdOf } from "@/lib/models/retired";
 import { useMachineTier } from "./useMachineTier";
 
 /**
@@ -20,21 +19,19 @@ export const useModelCatalog = (languages: string[]) => {
   const tier = useMachineTier();
   const infos = useModelStore((s) => s.models);
 
-  const infoByRepo = useMemo(() => {
-    const map = new Map<string, ModelInfo>();
+  const { offered, infoById } = useMemo(() => {
+    const infoById = new Map<string, ModelInfo>();
+    const offered: CatalogModel[] = [];
     for (const info of infos) {
-      const repo = repoIdOf(info);
-      if (repo && !info.is_custom && !map.has(repo)) map.set(repo, info);
+      const model = catalogModelFor(info);
+      if (!model?.curated || infoById.has(model.id)) continue;
+      infoById.set(model.id, info);
+      offered.push(model);
     }
-    return map;
+    return { offered, infoById };
   }, [infos]);
 
-  const infoFor = (model: CatalogModel) => infoByRepo.get(model.repository);
-
-  const offered = useMemo(
-    () => CURATED_ASR.filter((m) => infoByRepo.has(m.repository)),
-    [infoByRepo],
-  );
+  const infoFor = (model: CatalogModel) => infoById.get(model.id);
 
   // Keyed by the codes: callers may pass a new array every render.
   const langsKey = languages.join();
@@ -44,8 +41,8 @@ export const useModelCatalog = (languages: string[]) => {
   );
 
   const picks = useMemo(
-    () => picksFor(langs, (m) => infoByRepo.has(m.repository)),
-    [langs, infoByRepo],
+    () => picksFor(langs, (m) => infoById.has(m.id)),
+    [langs, infoById],
   );
 
   const groups = useMemo(
@@ -60,7 +57,7 @@ export const useModelCatalog = (languages: string[]) => {
 
   /** A catalog model for a ModelInfo id (the backend's), if it's offered. */
   const catalogFor = (infoId: string): CatalogModel | undefined =>
-    offered.find((m) => infoByRepo.get(m.repository)?.id === infoId);
+    offered.find((m) => infoFor(m)?.id === infoId);
 
   return { tier, offered, picks, groups, grading, infoFor, catalogFor };
 };

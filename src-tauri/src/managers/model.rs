@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod download;
+#[cfg(feature = "tinyasr")]
+pub(crate) mod tinyasr;
 
 use download::{
     HttpDownloadOutcome, RateMeter, DOWNLOAD_STALL_TIMEOUT, PROGRESS_THROTTLE, PROGRESS_TICK,
@@ -26,7 +28,7 @@ use download::{
 /// for downloading and on-disk resolution.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub enum ModelSource {
-    /// Direct HTTP download from a URL (current blob.handy.computer hosting).
+    /// Direct HTTP download, verified before it becomes available.
     Url {
         url: String,
         /// Expected SHA-256 for integrity verification; `None` skips it.
@@ -1062,6 +1064,10 @@ impl ModelManager {
         // only insert ids not already present) instead of showing as a bare cache
         // find. Additive — see `seed_catalog_models`.
         Self::seed_catalog_models(&mut available_models);
+        #[cfg(feature = "tinyasr")]
+        for pack in tinyasr::PACKS {
+            available_models.insert(pack.id.to_string(), pack.info());
+        }
 
         // Auto-discover custom transcribe-cpp models (.bin / .gguf) in the models directory
         if let Err(e) = Self::discover_custom_transcribe_models(&models_dir, &mut available_models)
@@ -1116,9 +1122,7 @@ impl ModelManager {
     /// Seed every bundled catalog default into the registry (additive).
     /// Alternate quants are discovered from disk instead.
     ///
-    /// Catalog (`.gguf`, `HuggingFace`) and legacy (`.bin`/ONNX, `Url`) entries
-    /// stay SEPARATE — different files, ids, and runtimes. Nothing is merged or
-    /// removed; the UI just hides not-on-disk `Url` entries to deprecate legacy
+    /// Catalog and legacy entries stay separate. The UI hides legacy `.bin`
     /// downloads, while already-downloaded ones stay runnable. Runs before the
     /// on-disk scans so a cached model dedups onto its catalog entry.
     fn seed_catalog_models(available_models: &mut HashMap<String, ModelInfo>) {
@@ -1344,7 +1348,7 @@ impl ModelManager {
             let model_path = self.models_dir.join(&model.filename);
             let partial_path = self.models_dir.join(format!("{}.partial", &model.filename));
 
-            model.is_downloaded = model_path.exists();
+            model.is_downloaded = model_files_present(&model_path);
             model.is_downloading = false;
 
             // Get partial file size if it exists
@@ -2287,7 +2291,7 @@ impl ModelManager {
             .join(format!("{}.partial", &model_info.filename));
 
         // Don't download if complete version already exists
-        if model_path.exists() {
+        if model_files_present(&model_path) {
             // Clean up any partial file that might exist
             if partial_path.exists() {
                 let _ = fs::remove_file(&partial_path);
@@ -2320,14 +2324,25 @@ impl ModelManager {
             disarmed: false,
         };
 
-        // URL sources carry no authoritative size, so the helper falls back to
-        // the server's content-length for progress and completeness checks.
+        let target = ProgressTarget::own(model_id);
+        #[cfg(feature = "tinyasr")]
+        let target = if let Some(pack) = tinyasr::pack_for(&model_path) {
+            let Some(target) = self
+                .download_tinyasr_vad(pack, &model_path, &cancel_token)
+                .await?
+            else {
+                return Ok(());
+            };
+            target
+        } else {
+            target
+        };
         match self
             .download_http_resumable(
-                &ProgressTarget::own(model_id),
+                &target,
                 &url,
                 &partial_path,
-                None,
+                target.total.map(|total| total - target.offset),
                 expected_sha256.as_deref(),
                 &cancel_token,
             )
@@ -2430,6 +2445,12 @@ impl ModelManager {
         debug!("ModelManager: Partial path: {:?}", partial_path);
 
         let mut deleted_something = false;
+        #[cfg(feature = "tinyasr")]
+        if tinyasr::pack_for(&model_path).is_some() {
+            let vad = tinyasr::vad_path(&model_path);
+            remove_file_if_present(&vad)?;
+            remove_file_if_present(&vad.with_extension("partial"))?;
+        }
 
         // Delete complete model file if it exists
         if model_path.exists() {
@@ -2554,7 +2575,7 @@ impl ModelManager {
             .models_dir
             .join(format!("{}.partial", &model_info.filename));
 
-        if !model_path.exists() {
+        if !model_files_present(&model_path) {
             self.mark_model_unavailable(model_id);
             return Err(anyhow::anyhow!(
                 "Complete model file not found: {}",
@@ -2610,6 +2631,14 @@ impl ModelManager {
         info!("Download cancellation initiated for: {}", model_id);
         Ok(())
     }
+}
+
+fn model_files_present(path: &Path) -> bool {
+    #[cfg(feature = "tinyasr")]
+    if let Some(pack) = tinyasr::pack_for(path) {
+        return pack.complete(path);
+    }
+    path.exists()
 }
 
 #[cfg(test)]

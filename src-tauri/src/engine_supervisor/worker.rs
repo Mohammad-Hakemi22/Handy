@@ -16,8 +16,50 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use transcribe_cpp::{
-    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, Stream,
+    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, RunOptions, Session,
+    Stream, StreamOptions, Transcript,
 };
+
+#[cfg(feature = "tinyasr")]
+mod tinyasr;
+
+enum Recognizer {
+    Cpp(Session),
+    #[cfg(feature = "tinyasr")]
+    Tiny(Box<tinyasr::Recognizer>),
+}
+
+enum ActiveStream<'a> {
+    Cpp(Stream<'a>),
+    #[cfg(feature = "tinyasr")]
+    Tiny(Box<tinyasr::Live<'a>>),
+}
+
+impl Recognizer {
+    fn run(
+        &mut self,
+        pcm: &[f32],
+        options: &RunOptions,
+    ) -> Result<Transcript, transcribe_cpp::Error> {
+        match self {
+            Self::Cpp(session) => session.run(pcm, options),
+            #[cfg(feature = "tinyasr")]
+            Self::Tiny(model) => Ok(model.run(pcm)),
+        }
+    }
+
+    fn stream(
+        &mut self,
+        run: &RunOptions,
+        stream: &StreamOptions,
+    ) -> Result<ActiveStream<'_>, transcribe_cpp::Error> {
+        match self {
+            Self::Cpp(session) => session.stream(run, stream).map(ActiveStream::Cpp),
+            #[cfg(feature = "tinyasr")]
+            Self::Tiny(model) => Ok(ActiveStream::Tiny(Box::new(model.stream()))),
+        }
+    }
+}
 
 /// Prefix on worker log lines so the parent can tell them apart from raw
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
@@ -79,7 +121,7 @@ pub fn run() -> i32 {
     );
 
     let mut output = protocol_out;
-    let mut session: Option<(Session, LoadedInfo)> = None;
+    let mut session: Option<(Recognizer, LoadedInfo)> = None;
 
     while let Ok(Incoming { request, pcm }) = requests.recv() {
         let finished_run = matches!(request, Request::Run { .. });
@@ -193,7 +235,7 @@ fn exit_now(code: i32) -> ! {
 
 /// Serve requests against an active stream until it is finalized or reset.
 fn serve_stream(
-    mut stream: Stream<'_>,
+    mut stream: ActiveStream<'_>,
     requests: &mpsc::Receiver<Incoming>,
     output: &mut impl Write,
     on_gpu: bool,
@@ -205,13 +247,17 @@ fn serve_stream(
                     write_message(output, &injected_backend_error(), None)?;
                     continue;
                 }
-                match stream.feed(&pcm) {
-                    Ok(update) => {
-                        let text = (update.committed_changed || update.tentative_changed)
-                            .then(|| stream.text());
-                        (Response::Fed { update, text }, false)
-                    }
-                    Err(e) => (run_error(e), false),
+                match &mut stream {
+                    #[cfg(feature = "tinyasr")]
+                    ActiveStream::Tiny(live) => (live.feed(&pcm), false),
+                    ActiveStream::Cpp(stream) => match stream.feed(&pcm) {
+                        Ok(update) => {
+                            let text = (update.committed_changed || update.tentative_changed)
+                                .then(|| stream.text());
+                            (Response::Fed { update, text }, false)
+                        }
+                        Err(e) => (run_error(e), false),
+                    },
                 }
             }
             Request::Finalize { want_language } => {
@@ -219,29 +265,37 @@ fn serve_stream(
                     write_message(output, &injected_backend_error(), None)?;
                     break;
                 }
-                match stream.finalize() {
-                    Ok(update) => {
-                        let language = if want_language {
-                            stream.snapshot().language
-                        } else {
-                            None
-                        };
-                        let text = stream.text();
-                        (
-                            Response::Finalized {
-                                update,
-                                text,
-                                language,
-                            },
-                            true,
-                        )
-                    }
-                    // Finalize ends the stream even when it fails.
-                    Err(e) => (run_error(e), true),
+                match &mut stream {
+                    #[cfg(feature = "tinyasr")]
+                    ActiveStream::Tiny(live) => (live.finalize(), true),
+                    ActiveStream::Cpp(stream) => match stream.finalize() {
+                        Ok(update) => {
+                            let language = if want_language {
+                                stream.snapshot().language
+                            } else {
+                                None
+                            };
+                            let text = stream.text();
+                            (
+                                Response::Finalized {
+                                    update,
+                                    text,
+                                    language,
+                                },
+                                true,
+                            )
+                        }
+                        // Finalize ends the stream even when it fails.
+                        Err(e) => (run_error(e), true),
+                    },
                 }
             }
             Request::StreamReset => {
-                stream.reset();
+                match &mut stream {
+                    ActiveStream::Cpp(stream) => stream.reset(),
+                    #[cfg(feature = "tinyasr")]
+                    ActiveStream::Tiny(_) => {} // Dropping the borrowed session resets it.
+                }
                 (Response::Ok, true)
             }
             _ => (
@@ -281,7 +335,12 @@ fn load(
     path: &Path,
     backend: Backend,
     selector: DeviceSelector,
-) -> Result<(Session, LoadedInfo), String> {
+) -> Result<(Recognizer, LoadedInfo), String> {
+    #[cfg(feature = "tinyasr")]
+    if let Some(pack) = crate::managers::model::tinyasr::pack_for(path) {
+        let (model, info) = tinyasr::Recognizer::load(path, pack.language)?;
+        return Ok((Recognizer::Tiny(Box::new(model)), info));
+    }
     let device = match selector {
         DeviceSelector::Auto => None,
         DeviceSelector::Key(key) => {
@@ -349,7 +408,7 @@ fn load(
         supports_long_form: model.supports(Feature::LongForm),
         supports_vocabulary: model.supports(Feature::Vocabulary),
     };
-    Ok((session, info))
+    Ok((Recognizer::Cpp(session), info))
 }
 
 /// Debug-build fault injection for exercising crash/hang recovery:

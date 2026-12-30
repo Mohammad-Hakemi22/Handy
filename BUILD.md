@@ -99,6 +99,26 @@ bun run tauri build
 
 This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
 
+### Optional TinyASR support (this fork)
+
+Use this fork's checkout and the same prerequisites, including Handy's Silero VAD resource. Enable the `tinyasr` Cargo feature for development or a release:
+
+```bash
+bun run tauri dev --features tinyasr
+bun run tauri build --features tinyasr
+```
+
+In **Models**, select **TinyASR Persian** (`tinyasr-fa`) for Persian with English words or **TinyASR English** (`tinyasr-en`) for English dictation. Both are also available in the full onboarding list. Handy downloads and verifies the selected pack and its own Silero VAD. Recognition runs locally on CPU, including live preview and file transcription. Custom words correct the final text. These packs do not translate or use the GPU selector.
+
+The default build omits TinyASR. Handy's MIT license still applies to its original code. The [Rust recognizer](https://crates.io/crates/tinyasr/0.1.0) and [Telegram model packs](https://huggingface.co/TelegramMessenger/TinyASR/tree/fd84d0d9d53869464859e521b7e783ddae89f056) are GPL-3.0-or-later. When distributing a combined build, comply with the GPL, including providing the corresponding source, license text and notices. Retain the [Silero VAD MIT notice](https://github.com/snakers4/silero-vad/blob/master/LICENSE) if redistributing those weights.
+
+To test speech locally, put `fa.wav` (mixed Persian and English) and `en.wav` (English) in a test directory with the installed `tinyasr-*.tzf.gz` and `tinyasr-*.tzf.vad.onnx.gz` files. Use several seconds of mono 16 kHz, 16-bit PCM per file. From `src-tauri/` on Linux:
+
+```bash
+TINYASR_TEST_DIR=/path/to/fixtures LD_LIBRARY_PATH="$PWD/transcribe-libs:$LD_LIBRARY_PATH" \
+  cargo test --locked --features tinyasr tinyasr_speech -- --ignored --nocapture
+```
+
 ## Linux Install (from source)
 
 The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.

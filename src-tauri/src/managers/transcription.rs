@@ -601,6 +601,15 @@ impl TranscriptionManager {
         // to a device handle, and rejects an index that isn't a
         // loadable device (a host without GPU access lists none).
         let (backend, device) = match device_index {
+            #[cfg(feature = "tinyasr")]
+            index if super::model::tinyasr::pack_for(&model_path).is_some() => {
+                if index.is_some() {
+                    let message = "TinyASR runs on CPU and does not support --device-index";
+                    emit_loading_failed(message);
+                    return Err(anyhow::anyhow!(message));
+                }
+                (Backend::Cpu, DeviceSelector::Auto)
+            }
             Some(index) => (Backend::Auto, DeviceSelector::Index(index)),
             None => {
                 let settings = get_settings(&self.app_handle);
@@ -644,7 +653,7 @@ impl TranscriptionManager {
         // The bound backend may differ from the request (e.g. CPU
         // fallback under Auto or after a GPU crash); log what loaded.
         info!(
-            "Loaded transcribe-cpp model '{}' (requested {:?}, requested device {}, \
+            "Loaded model '{}' (requested {:?}, requested device {}, \
              bound backend '{}', bound device '{}' (uuid {}), supports_streaming={}, \
              supports_translate={}, supports_language_detect={})",
             model_id,
@@ -1334,7 +1343,7 @@ fn run_setup(info: &LoadedInfo, settings: &AppSettings, language: LanguageDecisi
     let model_supports_translate = info.capabilities.supports_translate;
     let languages = info.capabilities.languages.clone();
     debug!(
-        "transcribe-cpp model '{}' on '{}': initial_prompt={}, vocabulary={}, translate={}, languages={:?}",
+        "Model '{}' on '{}': initial_prompt={}, vocabulary={}, translate={}, languages={:?}",
         settings.selected_model,
         info.backend,
         info.supports_initial_prompt,
@@ -1383,7 +1392,7 @@ fn run_setup(info: &LoadedInfo, settings: &AppSettings, language: LanguageDecisi
     };
 
     debug!(
-        "transcribe-cpp run: task={:?}, language={:?}, vocabulary_terms={}",
+        "Transcription run: task={:?}, language={:?}, vocabulary_terms={}",
         run_options.task,
         run_options.language,
         run_options.vocabulary.len()
@@ -1402,7 +1411,7 @@ fn run_setup(info: &LoadedInfo, settings: &AppSettings, language: LanguageDecisi
 fn engine_error(e: EngineError) -> anyhow::Error {
     match e {
         EngineError::Cancelled => EngineError::Cancelled.into(),
-        e => anyhow::anyhow!("transcribe-cpp transcription failed: {}", e),
+        e => anyhow::anyhow!("Transcription failed: {}", e),
     }
 }
 

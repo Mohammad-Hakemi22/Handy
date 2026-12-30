@@ -12,6 +12,8 @@ import {
   type MachineTier,
 } from "@handy-computer/models";
 import type { GradeLetter } from "@/components/shared/GradeChip";
+import type { ModelInfo } from "@/bindings";
+import { repoIdOf } from "./retired";
 
 export type { CatalogModel, MachineTier };
 
@@ -21,6 +23,48 @@ const M = catalog.methodology;
 export const CURATED_ASR: CatalogModel[] = catalog.curatedModels.filter(
   (m) => m.role === "asr",
 );
+
+const CATALOG_BY_REPO = new Map(
+  catalog.models
+    .filter((m) => m.role === "asr")
+    .map((m) => [m.repository, m] as const),
+);
+
+/** The optional TinyASR packs share a repo, but each has its own download id. */
+export const catalogModelFor = (info: ModelInfo): CatalogModel | undefined => {
+  if (info.is_custom) return;
+  const repo = repoIdOf(info);
+  if (repo) return CATALOG_BY_REPO.get(repo);
+  if (typeof info.source !== "object" || !("Url" in info.source)) return;
+  const pack = info.source.Url.url.match(
+    /\/TelegramMessenger\/TinyASR\/resolve\/([^/]+)\/models\/.+\.tzf\.gz$/,
+  );
+  if (!pack) return;
+  return {
+    id: info.id,
+    name: info.name,
+    description: info.description,
+    repository: "TelegramMessenger/TinyASR",
+    revision: pack[1],
+    previousRevisions: [],
+    license: "GPL-3.0-or-later",
+    family: "tinyasr",
+    parameters: null,
+    // English words are native to the Persian decoder, with no language switch.
+    languages:
+      info.id === "tinyasr-fa" ? ["fa", "en"] : info.supported_languages,
+    capabilities: {
+      streaming: info.supports_streaming,
+      translate: false,
+      languageDetection: false,
+      timestamps: false,
+    },
+    quant: "INT4",
+    role: "asr",
+    curated: true,
+    files: {},
+  };
+};
 
 /** Measured word (or character) error for one language, in percent. */
 export const errorFor = (

@@ -537,6 +537,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       <div className="flex flex-col items-start gap-1 pb-2">
         <p
           ref={textRef}
+          dir="auto"
           className={`italic text-sm w-full ${
             retrying
               ? ""

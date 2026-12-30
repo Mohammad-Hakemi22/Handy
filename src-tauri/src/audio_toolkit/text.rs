@@ -19,6 +19,11 @@ fn build_match_key(word: &str) -> String {
     word.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'ي' => 'ی',
+            'ك' => 'ک',
+            _ => c,
+        })
         .collect()
 }
 
@@ -31,10 +36,7 @@ fn build_custom_word_match_keys(word: &str, word_index: usize) -> Vec<CustomWord
     let primary_key = build_match_key(word);
     let mut keys = Vec::with_capacity(2);
 
-    // The fallback matcher is intentionally limited to ASCII terms. Its
-    // whitespace tokenization and Soundex scoring are not suitable for CJK
-    // scripts. Unicode custom words remain available to models that accept
-    // them as native decode prompts; they are simply skipped by this fallback.
+    // Only match whitespace-delimited scripts. Soundex stays ASCII-only.
     if is_supported_fuzzy_key(&primary_key) {
         keys.push(CustomWordMatchKey {
             word_index,
@@ -56,7 +58,9 @@ fn build_custom_word_match_keys(word: &str, word_index: usize) -> Vec<CustomWord
 }
 
 fn is_supported_fuzzy_key(key: &str) -> bool {
-    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric())
+    !key.is_empty()
+        && (key.chars().all(|c| c.is_ascii_alphanumeric())
+            || key.chars().all(|c| ('\u{0600}'..='\u{06ff}').contains(&c)))
 }
 
 fn supports_soundex(key: &str) -> bool {
@@ -90,6 +94,9 @@ fn find_best_match<'a>(
     let mut best_score = f64::MAX;
 
     for custom_word_key in custom_word_match_keys {
+        if candidate.is_ascii() != custom_word_key.key.is_ascii() {
+            continue;
+        }
         // Skip if lengths are too different (optimization + prevents over-matching)
         // Use percentage-based check: max 25% length difference (prevents n-grams from
         // matching significantly shorter custom words, e.g., "openaigpt" vs "openai")
@@ -190,6 +197,10 @@ pub fn apply_custom_words(text: &str, custom_words: &[String], threshold: f64) -
             if let Some((replacement, score)) =
                 find_best_match(&ngram, custom_words, &custom_word_match_keys, threshold)
             {
+                // Allow Persian spacing variants without swallowing a short word like و.
+                if !ngram.is_ascii() && n > 1 && score != 0.0 {
+                    continue;
+                }
                 let is_better = best_match
                     .as_ref()
                     .is_none_or(|(_, _, best_score)| score < *best_score);
@@ -875,6 +886,19 @@ mod tests {
         let custom_words = vec!["Handy".to_string()];
         let result = apply_custom_words(text, &custom_words, 0.5);
         assert_eq!(result, "「Handy。」");
+    }
+
+    #[test]
+    fn persian_vocabulary_preserves_english_and_punctuation() {
+        let words = vec!["نرم‌افزار".into(), "کیش".into(), "Python".into()];
+        assert_eq!(
+            apply_custom_words("كيش، نرم افزار و Pythan!", &words, 0.18),
+            "کیش، نرم‌افزار و Python!"
+        );
+        assert_eq!(
+            apply_custom_words("نرم‌افزارر و من", &words, 0.18),
+            "نرم‌افزار و من"
+        );
     }
 
     #[test]

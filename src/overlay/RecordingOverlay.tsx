@@ -394,7 +394,7 @@ const RecordingOverlay: React.FC = () => {
                 ref={capRef}
                 onScroll={handleStreamScroll}
               >
-                <p>
+                <p dir="auto">
                   {loadingNotice && (
                     <span className="sloading">
                       {t("overlay.loadingModel")}
@@ -402,7 +402,11 @@ const RecordingOverlay: React.FC = () => {
                   )}
                   {noticeText && <span className="ndetail">{noticeText}</span>}
                   <span className="committed">
-                    {streamText.committed ? streamText.committed + " " : ""}
+                    {streamText.committed}
+                    {streamText.committed &&
+                    !streamText.tentative.startsWith(" ")
+                      ? " "
+                      : ""}
                   </span>
                   <span className="tentative">{streamText.tentative}</span>
                   {/* Drop the blinking caret once finalizing — it's no longer
